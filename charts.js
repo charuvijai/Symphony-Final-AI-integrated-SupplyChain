@@ -255,7 +255,11 @@ function initDemandCharts() {
     type: 'line',
     data: { labels: WEEKS, datasets: catDatasets },
     options: { ...CHART_OPTS, interaction: { mode: 'index' },
-      plugins: { ...CHART_OPTS.plugins, legend: { position: 'bottom', labels: { font: { size: 10 }, boxWidth: 10 } } }
+      plugins: { ...CHART_OPTS.plugins, legend: { position: 'bottom', labels: { font: { size: 10 }, boxWidth: 10 } } },
+      scales: {
+        ...CHART_OPTS.scales,
+        y: { ...CHART_OPTS.scales.y, stacked: true }
+      }
     }
   });
 
@@ -302,8 +306,8 @@ function initDemandCharts() {
     data: {
       labels: FORECAST_METHODS.labels,
       datasets: [{ data: FORECAST_METHODS.counts,
-        backgroundColor: [alpha(COLORS.blue,0.8), alpha(COLORS.purple,0.8), alpha(COLORS.teal,0.8)],
-        borderColor: [COLORS.blue, COLORS.purple, COLORS.teal], borderWidth: 2, hoverOffset: 8 }]
+        backgroundColor: [alpha(COLORS.blue,0.8), alpha(COLORS.purple,0.8), alpha(COLORS.teal,0.8), alpha(COLORS.amber,0.8)],
+        borderColor: [COLORS.blue, COLORS.purple, COLORS.teal, COLORS.amber], borderWidth: 2, hoverOffset: 8 }]
     },
     options: { ...NO_SCALE_OPTS, cutout: '55%',
       plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } }

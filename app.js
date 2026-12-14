@@ -70,6 +70,7 @@ async function refreshDashboard() {
     RECOMMENDATIONS.splice(0, RECOMMENDATIONS.length, ...dashboardData.recommendations);
     setBackendStatus(true);
     updateDashboardWidgets(dashboardData);
+    if (chartsInitialized['demand']) refreshDemandCharts();
     if (currentPage === 'agents') initAgentPage();
     if (currentPage === 'recommendations') renderRecommendations();
   } catch (error) {
@@ -114,33 +115,6 @@ function updateDashboardWidgets(data) {
     CHARTS.execDemand.data.datasets[0].data = data.categories.map(item => item.actual);
     CHARTS.execDemand.data.datasets[1].data = data.categories.map(item => item.forecast);
     CHARTS.execDemand.update();
-  }
-  if (CHARTS.dfMain && data.daily_validation.length) {
-    const labels = data.daily_validation.map(item => item.date);
-    CHARTS.dfMain.data.labels = labels;
-    CHARTS.dfMain.data.datasets = [
-      {
-        label: 'Model forecast',
-        data: data.daily_validation.map(item => item.forecast),
-        borderColor: '#a78bfa',
-        backgroundColor: 'transparent',
-        borderWidth: 2.5,
-        borderDash: [5, 3],
-        pointRadius: 2,
-        tension: 0.25
-      },
-      {
-        label: 'Actual demand',
-        data: data.daily_validation.map(item => item.actual),
-        borderColor: '#60a5fa',
-        backgroundColor: 'rgba(96,165,250,0.08)',
-        borderWidth: 2,
-        pointRadius: 2,
-        fill: true,
-        tension: 0.25
-      }
-    ];
-    CHARTS.dfMain.update();
   }
   if (CHARTS.evWape && data.categories.length) {
     CHARTS.evWape.data.labels = data.categories.map(item => item.category);
@@ -234,7 +208,10 @@ function navigateTo(page) {
 
 function initPageCharts(page) {
   switch(page) {
-    case 'demand':          initDemandCharts(); break;
+    case 'demand':
+      initDemandCharts();
+      refreshDemandCharts();
+      break;
     case 'inventory':       initInventoryCharts(); break;
     case 'logistics':       initLogisticsCharts(); break;
     case 'risk':            initRiskCharts(); break;
@@ -244,6 +221,186 @@ function initPageCharts(page) {
     case 'copilot':         /* no charts */ break;
   }
   if (dashboardData) updateDashboardWidgets(dashboardData);
+}
+
+let demandRequestSeq = 0;
+
+function initDemandControls() {
+  ['df-cat', 'df-gran', 'df-method'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('change', () => {
+        refreshDemandCharts();
+      });
+    }
+  });
+}
+
+async function refreshDemandCharts() {
+  if (!CHARTS.dfMain) return;
+  const catSel = document.getElementById('df-cat');
+  const granSel = document.getElementById('df-gran');
+  const methodSel = document.getElementById('df-method');
+  const category = catSel ? catSel.value : 'all';
+  const granularity = granSel ? granSel.value : 'weekly';
+  const method = methodSel ? methodSel.value : 'all';
+
+  const requestId = ++demandRequestSeq;
+  try {
+    const params = new URLSearchParams({ category, granularity, method });
+    const payload = await apiRequest(`/demand-forecast?${params.toString()}`);
+    if (requestId !== demandRequestSeq) return;
+
+    const labels = payload.series.map(item => item.label);
+    const pointR = granularity === 'daily' ? 2 : granularity === 'monthly' ? 5 : 3;
+
+    CHARTS.dfMain.data.labels = labels;
+    CHARTS.dfMain.data.datasets = [
+      {
+        label: 'P90 Bound',
+        data: payload.series.map(item => item.p90),
+        borderColor: 'transparent',
+        backgroundColor: alpha(COLORS.purple, 0.14),
+        fill: '+1',
+        pointRadius: 0,
+        tension: 0.35,
+        borderWidth: 0
+      },
+      {
+        label: 'P10 Bound',
+        data: payload.series.map(item => item.p10),
+        borderColor: 'transparent',
+        backgroundColor: alpha(COLORS.purple, 0.14),
+        fill: false,
+        pointRadius: 0,
+        tension: 0.35,
+        borderWidth: 0
+      },
+      {
+        label: 'Forecast P50',
+        data: payload.series.map(item => item.forecast),
+        borderColor: COLORS.purple,
+        backgroundColor: 'transparent',
+        borderWidth: 2.5,
+        borderDash: [5, 3],
+        pointRadius: pointR,
+        pointBackgroundColor: COLORS.purple,
+        tension: 0.35
+      },
+      {
+        label: 'Actual Demand',
+        data: payload.series.map(item => item.actual),
+        borderColor: COLORS.blue,
+        backgroundColor: alpha(COLORS.blue, 0.08),
+        borderWidth: 2.5,
+        pointRadius: pointR + 1,
+        pointBackgroundColor: COLORS.blue,
+        fill: true,
+        tension: 0.35
+      }
+    ];
+    CHARTS.dfMain.update();
+
+    const granLabel = granSel ? granSel.options[granSel.selectedIndex].text : granularity;
+    const catLabel = catSel ? catSel.options[catSel.selectedIndex].text : category;
+    const methodLabel = methodSel ? methodSel.options[methodSel.selectedIndex].text : method;
+
+    const mainSub = document.getElementById('df-main-sub');
+    if (mainSub) {
+      mainSub.textContent = `${granLabel} aggregated · ${catLabel} · ${methodLabel} · WAPE ${payload.summary.wape_pct.toFixed(2)}% (±${payload.summary.band_pct.toFixed(1)}% P10–P90) · ${payload.summary.rows.toLocaleString()} records`;
+    }
+
+    if (CHARTS.dfStacked) {
+      const catColors = [COLORS.blue, COLORS.purple, COLORS.teal, COLORS.amber, COLORS.rose, COLORS.green];
+      const allCatOrder = [
+        'Apparel & accessories',
+        'Beauty',
+        'Food & beverage',
+        'Hardlines',
+        'Home furnishings & décor',
+        'Household essentials'
+      ];
+      CHARTS.dfStacked.data.labels = labels;
+      CHARTS.dfStacked.data.datasets = payload.stacked_categories.map((entry, idx) => {
+        const colorIdx = allCatOrder.indexOf(entry.category);
+        const color = catColors[(colorIdx >= 0 ? colorIdx : idx) % catColors.length];
+        return {
+          label: entry.category,
+          data: entry.values,
+          backgroundColor: alpha(color, 0.7),
+          borderColor: color,
+          borderWidth: 1,
+          fill: true,
+          tension: 0.3
+        };
+      });
+      CHARTS.dfStacked.update();
+    }
+
+    const stackedTitle = document.getElementById('df-stacked-title');
+    if (stackedTitle) {
+      stackedTitle.textContent = `${granLabel} Demand by Category (Stacked)`;
+    }
+    const stackedSub = document.getElementById('df-stacked-sub');
+    if (stackedSub) {
+      stackedSub.textContent = `${catLabel} · ${methodLabel} · ${payload.summary.model_source}`;
+    }
+
+    if (CHARTS.dfApe && payload.ape_distribution) {
+      CHARTS.dfApe.data.labels = payload.ape_distribution.labels;
+      CHARTS.dfApe.data.datasets[0].data = payload.ape_distribution.counts;
+      CHARTS.dfApe.update();
+    }
+    const apeSub = document.getElementById('df-ape-sub');
+    if (apeSub) {
+      apeSub.textContent = `Absolute percentage error spread · ${catLabel} · ${methodLabel}`;
+    }
+
+    if (CHARTS.dfMethods && payload.method_share.length) {
+      const palette = [COLORS.blue, COLORS.purple, COLORS.teal, COLORS.amber];
+      CHARTS.dfMethods.data.labels = payload.method_share.map(item => item.label);
+      CHARTS.dfMethods.data.datasets[0].data = payload.method_share.map(item => item.count);
+      CHARTS.dfMethods.data.datasets[0].backgroundColor = payload.method_share.map((item, idx) => {
+        const c = palette[idx % palette.length];
+        return method === 'all' || item.method === method ? alpha(c, 0.85) : alpha(c, 0.22);
+      });
+      CHARTS.dfMethods.data.datasets[0].borderColor = payload.method_share.map((_, idx) => palette[idx % palette.length]);
+      CHARTS.dfMethods.update();
+    }
+    const methodsSub = document.getElementById('df-methods-sub');
+    if (methodsSub) {
+      const totalMethodRows = payload.method_share.reduce((sum, item) => sum + item.count, 0);
+      methodsSub.textContent = `Distribution across ${totalMethodRows.toLocaleString()} SKU-store-day rows · ${catLabel}`;
+    }
+
+    const tbody = document.getElementById('body-demand-detail');
+    if (tbody) {
+      tbody.innerHTML = payload.category_table.map(c => {
+        const biasSign = c.bias_pct > 0 ? '+' : '';
+        const biasClass = Math.abs(c.bias_pct) < 1 ? 'delta-pos' : 'delta-neutral';
+        const statusBadge = c.wape_pct <= 12
+          ? '<span class="badge badge-ok">✓ On Track</span>'
+          : '<span class="badge badge-medium">Monitor</span>';
+        return `<tr>
+          <td><strong>${escapeHTML(c.category)}</strong></td>
+          <td class="mono">${fmt(Math.round(c.actual))}</td>
+          <td class="mono">${fmt(Math.round(c.forecast))}</td>
+          <td class="${biasClass} mono">${biasSign}${c.bias_pct.toFixed(3)}%</td>
+          <td class="mono">${c.wape_pct.toFixed(2)}%</td>
+          <td class="mono">${c.turnover.toFixed(2)}×</td>
+          <td class="mono">${fmtMoney(c.inv_cost)}</td>
+          <td class="mono">${c.stockout_pct.toFixed(1)}%</td>
+          <td>${statusBadge}</td>
+        </tr>`;
+      }).join('');
+    }
+    const detailSub = document.getElementById('df-detail-sub');
+    if (detailSub) {
+      detailSub.textContent = `Actual vs forecast · WAPE · Turnover · ${catLabel} · ${methodLabel} · Source: ${payload.summary.model_source}`;
+    }
+  } catch (error) {
+    showToast(`Failed to update demand forecast: ${error.message}`, 'amber');
+  }
 }
 
 // ─── RECOMMENDATIONS PAGE ─────────────────────────────────────────────
@@ -755,6 +912,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Chart view toggles
   initChartToggles();
+
+  // Demand Forecasting dropdown filters
+  initDemandControls();
 
   // Copilot
   initCopilot();

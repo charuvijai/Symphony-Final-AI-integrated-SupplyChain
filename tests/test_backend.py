@@ -34,3 +34,28 @@ def test_dashboard_agents_scenario_and_copilot():
         answer = client.post("/api/copilot", json={"question": "What is forecast accuracy?"})
         assert answer.status_code == 200
         assert "chronological holdout" in answer.json()["answer"]
+
+        weekly = client.get("/api/demand-forecast?category=all&granularity=weekly&method=all")
+        assert weekly.status_code == 200
+        w_data = weekly.json()
+        assert len(w_data["series"]) == 26
+        assert len(w_data["stacked_categories"]) == 6
+        assert len(w_data["ape_distribution"]["counts"]) == 6
+        assert len(w_data["category_table"]) == 6
+        assert all(p["p10"] <= p["forecast"] <= p["p90"] for p in w_data["series"])
+
+        monthly = client.get("/api/demand-forecast?category=Beauty&granularity=monthly&method=Seasonal_Naive_7")
+        assert monthly.status_code == 200
+        m_data = monthly.json()
+        assert len(m_data["series"]) == 6
+        assert len(m_data["stacked_categories"]) == 1
+        assert m_data["stacked_categories"][0]["category"] == "Beauty"
+        assert len(m_data["category_table"]) == 1
+        assert m_data["summary"]["rows"] < w_data["summary"]["rows"]
+
+        daily = client.get("/api/demand-forecast?category=all&granularity=daily&method=all")
+        assert daily.status_code == 200
+        assert len(daily.json()["series"]) == 28
+
+        bad = client.get("/api/demand-forecast?category=NonExistent&granularity=weekly&method=all")
+        assert bad.status_code == 400

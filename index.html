@@ -893,6 +893,7 @@
             <select class="flt-sel" id="df-gran">
               <option value="weekly">Weekly</option>
               <option value="monthly">Monthly</option>
+              <option value="daily">Daily (28d Holdout)</option>
             </select>
           </div>
           <div class="filt-grp"><label>Method</label>
@@ -901,6 +902,7 @@
               <option value="Seasonal_Naive_7">Seasonal Naïve</option>
               <option value="Moving_Average_28">Moving Avg 28</option>
               <option value="Exponential_Smoothing">Exp. Smoothing</option>
+              <option value="LightGBM">LightGBM</option>
             </select>
           </div>
         </div>
@@ -909,7 +911,7 @@
           <div class="chart-hdr">
             <div>
               <div class="chart-title">Demand Forecast vs Actuals with Uncertainty Bands</div>
-              <div class="chart-sub">Weekly aggregated · Actual (blue) · P50 Forecast (purple) · P10–P90 band (shaded)</div>
+              <div class="chart-sub" id="df-main-sub">Weekly aggregated · Actual (blue) · P50 Forecast (purple) · P10–P90 band (shaded)</div>
             </div>
             <div class="legend-row">
               <span class="leg-dot" style="background:#60a5fa"></span><span class="leg-lbl">Actual</span>
@@ -922,11 +924,11 @@
 
         <div class="row-2col">
           <div class="chart-card">
-            <div class="chart-hdr"><div><div class="chart-title">Weekly Demand by Category (Stacked)</div><div class="chart-sub">Stacked area chart · Feb–Jul 2026</div></div></div>
+            <div class="chart-hdr"><div><div class="chart-title" id="df-stacked-title">Weekly Demand by Category (Stacked)</div><div class="chart-sub" id="df-stacked-sub">Stacked area chart · Feb–Jul 2026</div></div></div>
             <div class="chart-body"><canvas id="chart-df-stacked"></canvas></div>
           </div>
           <div class="chart-card">
-            <div class="chart-hdr"><div><div class="chart-title">APE Distribution by Category</div><div class="chart-sub">Absolute percentage error spread</div></div></div>
+            <div class="chart-hdr"><div><div class="chart-title">APE Distribution by Category</div><div class="chart-sub" id="df-ape-sub">Absolute percentage error spread</div></div></div>
             <div class="chart-body"><canvas id="chart-df-ape"></canvas></div>
           </div>
         </div>
@@ -937,13 +939,13 @@
             <div class="chart-body chart-body-sm"><canvas id="chart-df-drivers"></canvas></div>
           </div>
           <div class="chart-card">
-            <div class="chart-hdr"><div><div class="chart-title">Forecast Method Share</div><div class="chart-sub">Distribution across 126K daily SKU-store pairs</div></div></div>
+            <div class="chart-hdr"><div><div class="chart-title">Forecast Method Share</div><div class="chart-sub" id="df-methods-sub">Distribution across 126K daily SKU-store pairs</div></div></div>
             <div class="chart-body chart-body-sm"><canvas id="chart-df-methods"></canvas></div>
           </div>
         </div>
 
         <div class="chart-card">
-          <div class="chart-hdr"><div><div class="chart-title">Category Forecast Performance Detail</div><div class="chart-sub">Actual vs forecast · WAPE · Turnover · Source: CATEGORY_SUMMARY.csv</div></div></div>
+          <div class="chart-hdr"><div><div class="chart-title">Category Forecast Performance Detail</div><div class="chart-sub" id="df-detail-sub">Actual vs forecast · WAPE · Turnover · Source: FACT_DAILY_RETAIL.csv</div></div></div>
           <div class="tbl-wrap">
             <table class="dtbl">
               <thead><tr><th>Category</th><th>Actual Units</th><th>Forecast Units</th><th>Bias</th><th>WAPE %</th><th>Inv. Turnover</th><th>Inv. Cost ($)</th><th>Stockout %</th><th>Status</th></tr></thead>

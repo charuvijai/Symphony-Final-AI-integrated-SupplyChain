@@ -38,8 +38,10 @@ CSV_COLUMNS = [
     "ordering_cost", "transport_cost", "default_moq", "weekday",
     "promo_event_flag", "base_demand", "weekday_factor", "season_factor",
     "promo_flag", "discount_pct", "store_factor", "actual_sales",
+    "forecast_method", "forecast_sales",
     "safety_stock", "reorder_point", "available_inventory", "stockout_flag",
     "stockout_units", "selling_price", "total_inventory_cost",
+    "inventory_turnover_annualized",
 ]
 
 
@@ -338,6 +340,162 @@ class SupplyChainSystem:
                 {"name": name, "state": "Active"}
                 for name in ("Demand", "Inventory", "Procurement", "Logistics", "Risk", "Finance", "Orchestrator")
             ],
+        }
+
+    def demand_forecast(self, category: str = "all", granularity: str = "weekly", method: str = "all") -> dict:
+        valid_categories = set(self.data["category"].unique())
+        valid_methods = set(self.data["forecast_method"].dropna().unique())
+        if category != "all" and category not in valid_categories:
+            raise ValueError(f"Unknown category: {category}")
+        if granularity not in {"weekly", "monthly", "daily"}:
+            raise ValueError(f"Unsupported granularity: {granularity}")
+        if method != "all" and method not in valid_methods:
+            raise ValueError(f"Unknown forecast method: {method}")
+
+        use_holdout_model = granularity == "daily" and method == "all"
+        cutoff_date = pd.Timestamp(self.model_info["validated_from"])
+
+        base_df = self.data
+        if granularity == "daily":
+            base_df = base_df[base_df["date"] >= cutoff_date]
+        if category != "all":
+            base_df = base_df[base_df["category"] == category]
+
+        method_counts = base_df["forecast_method"].value_counts()
+        method_order = ["Seasonal_Naive_7", "Moving_Average_28", "Exponential_Smoothing", "LightGBM"]
+        method_labels = {
+            "Seasonal_Naive_7": "Seasonal Naïve (7-day)",
+            "Moving_Average_28": "Moving Average (28-day)",
+            "Exponential_Smoothing": "Exponential Smoothing",
+            "LightGBM": "LightGBM",
+        }
+        method_share = [
+            {
+                "method": m,
+                "label": method_labels.get(m, m),
+                "count": int(method_counts.get(m, 0)),
+            }
+            for m in method_order
+            if int(method_counts.get(m, 0)) > 0 or m in valid_methods
+        ]
+
+        if use_holdout_model:
+            eval_df = self.validation.copy()
+            eval_df["date"] = pd.to_datetime(eval_df["date"])
+            if category != "all":
+                eval_df = eval_df[eval_df["category"] == category]
+            eval_df = eval_df.rename(columns={"predicted_sales": "forecast_value"})
+            metric_df = base_df
+        else:
+            filtered_df = base_df if method == "all" else base_df[base_df["forecast_method"] == method]
+            eval_df = filtered_df[["date", "category", "actual_sales", "forecast_sales"]].rename(
+                columns={"forecast_sales": "forecast_value"}
+            )
+            metric_df = filtered_df
+
+        if granularity == "weekly":
+            eval_df = eval_df.assign(period=eval_df["date"].dt.to_period("W-SAT"))
+            period_label = lambda p: p.start_time.strftime("%b %d")
+        elif granularity == "monthly":
+            eval_df = eval_df.assign(period=eval_df["date"].dt.to_period("M"))
+            period_label = lambda p: p.strftime("%b %Y")
+        else:
+            eval_df = eval_df.assign(period=eval_df["date"].dt.to_period("D"))
+            period_label = lambda p: p.strftime("%Y-%m-%d")
+
+        grouped = (
+            eval_df.groupby("period", sort=True)
+            .agg(actual=("actual_sales", "sum"), forecast=("forecast_value", "sum"))
+            .reset_index()
+        )
+        total_actual = float(eval_df["actual_sales"].sum())
+        total_forecast = float(eval_df["forecast_value"].sum())
+        total_abs_err = float(np.abs(eval_df["actual_sales"] - eval_df["forecast_value"]).sum())
+        wape_pct = total_abs_err / max(total_actual, 1.0) * 100.0
+        band_ratio = max(wape_pct / 100.0, 0.02)
+
+        series = [
+            {
+                "label": period_label(row.period),
+                "actual": round(float(row.actual), 2),
+                "forecast": round(float(row.forecast), 2),
+                "p10": round(float(row.forecast * (1.0 - band_ratio)), 2),
+                "p90": round(float(row.forecast * (1.0 + band_ratio)), 2),
+            }
+            for row in grouped.itertuples(index=False)
+        ]
+
+        periods = list(grouped["period"])
+        cat_period = (
+            eval_df.groupby(["period", "category"], sort=True)["actual_sales"]
+            .sum()
+            .unstack(fill_value=0)
+            .reindex(periods, fill_value=0)
+        )
+        stacked_categories = [
+            {
+                "category": str(col),
+                "values": [round(float(val), 2) for val in cat_period[col].tolist()],
+            }
+            for col in sorted(cat_period.columns)
+        ]
+
+        ape_pct = np.abs(eval_df["actual_sales"] - eval_df["forecast_value"]) / np.maximum(eval_df["actual_sales"], 1.0) * 100.0
+        ape_counts, _ = np.histogram(ape_pct, bins=[0, 5, 10, 15, 20, 25, np.inf])
+        ape_buckets = ["0–5%", "5–10%", "10–15%", "15–20%", "20–25%", ">25%"]
+
+        eval_with_err = eval_df.assign(_abs_err=np.abs(eval_df["actual_sales"] - eval_df["forecast_value"]))
+        perf_by_cat = eval_with_err.groupby("category").agg(
+            actual=("actual_sales", "sum"),
+            forecast=("forecast_value", "sum"),
+            abs_err=("_abs_err", "sum"),
+        )
+        ops_by_cat = metric_df.groupby("category").agg(
+            turnover=("inventory_turnover_annualized", "mean"),
+            inv_cost=("total_inventory_cost", "sum"),
+            stockout=("stockout_flag", "mean"),
+        )
+        category_table = []
+        for cat_name in sorted(perf_by_cat.index):
+            p_row = perf_by_cat.loc[cat_name]
+            o_row = ops_by_cat.loc[cat_name]
+            c_actual = float(p_row["actual"])
+            c_forecast = float(p_row["forecast"])
+            c_bias = (c_forecast - c_actual) / max(c_actual, 1.0) * 100.0
+            c_wape = float(p_row["abs_err"]) / max(c_actual, 1.0) * 100.0
+            category_table.append({
+                "category": cat_name,
+                "actual": round(c_actual, 2),
+                "forecast": round(c_forecast, 2),
+                "bias_pct": round(c_bias, 3),
+                "wape_pct": round(c_wape, 2),
+                "turnover": round(float(o_row["turnover"]), 2),
+                "inv_cost": round(float(o_row["inv_cost"]), 2),
+                "stockout_pct": round(float(o_row["stockout"] * 100.0), 2),
+            })
+
+        return {
+            "filters": {
+                "category": category,
+                "granularity": granularity,
+                "method": method,
+            },
+            "summary": {
+                "rows": int(len(eval_df)),
+                "actual_total": round(total_actual, 2),
+                "forecast_total": round(total_forecast, 2),
+                "wape_pct": round(wape_pct, 2),
+                "band_pct": round(band_ratio * 100.0, 2),
+                "model_source": "HistGradientBoostingRegressor (28d holdout)" if use_holdout_model else "FACT_DAILY_RETAIL.csv",
+            },
+            "series": series,
+            "stacked_categories": stacked_categories,
+            "ape_distribution": {
+                "labels": ape_buckets,
+                "counts": [int(c) for c in ape_counts.tolist()],
+            },
+            "method_share": method_share,
+            "category_table": category_table,
         }
 
     def scenario(self, demand_shock: float, lead_time_increase: float, disrupted_suppliers: int, safety_multiplier: float) -> dict:
@@ -796,6 +954,18 @@ def health() -> dict:
 @app.get("/api/dashboard")
 def dashboard() -> dict:
     return _ready().dashboard()
+
+
+@app.get("/api/demand-forecast")
+def demand_forecast(
+    category: str = "all",
+    granularity: Literal["weekly", "monthly", "daily"] = "weekly",
+    method: str = "all",
+) -> dict:
+    try:
+        return _ready().demand_forecast(category=category, granularity=granularity, method=method)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/cycle")
